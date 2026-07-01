@@ -1,0 +1,114 @@
+# Production compose for the AI-ready Activepieces build.
+# Builds a custom image FROM SOURCE (this repo) so it contains the tool-search
+# engine, the chat wiring and the AI-action atomics — the stock ghcr.io image does not.
+#
+# Run from the repo root:
+#   docker compose -f docker-compose.prod.yml up -d --build
+#
+# See DEPLOY.md for the full runbook (env, TLS, seeding chat + AI providers).
+
+name: activepieces-ai-ready
+
+services:
+  app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: activepieces-ai-ready:local
+    container_name: activepieces-app
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      AP_CONTAINER_TYPE: APP
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    expose:
+      - "80"
+    healthcheck:
+      # node is always present in the image; hit the public flags endpoint.
+      test: ["CMD", "node", "-e", "require('http').get('http://localhost:80/api/v1/flags',r=>process.exit(r.statusCode<500?0:1)).on('error',()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 120s
+    networks: [ap]
+
+  worker:
+    # Reuses the image built by `app` (same tag). No build stanza => no rebuild.
+    image: activepieces-ai-ready:local
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      AP_CONTAINER_TYPE: WORKER
+    depends_on:
+      app:
+        condition: service_healthy   # wait until app has run DB migrations
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    deploy:
+      replicas: 2                    # 2 workers on a 16 GB box (stock default is 5)
+    networks: [ap]
+
+  postgres:
+    image: pgvector/pgvector:0.8.0-pg14   # pgvector preinstalled — required by tool-search
+    container_name: activepieces-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${AP_POSTGRES_DATABASE}
+      POSTGRES_USER: ${AP_POSTGRES_USERNAME}
+      POSTGRES_PASSWORD: ${AP_POSTGRES_PASSWORD}
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${AP_POSTGRES_USERNAME} -d $${AP_POSTGRES_DATABASE}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [ap]
+
+  redis:
+    image: redis:7.4-alpine
+    container_name: activepieces-redis
+    restart: unless-stopped
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+    networks: [ap]
+
+  caddy:
+    image: caddy:2.8-alpine
+    container_name: activepieces-caddy
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      AP_DOMAIN: ${AP_DOMAIN}
+      AP_TLS_EMAIL: ${AP_TLS_EMAIL}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+    depends_on:
+      app:
+        condition: service_healthy
+    networks: [ap]
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:
+
+networks:
+  ap:
+    driver: bridge

@@ -1,0 +1,13 @@
+# Reverse proxy + automatic HTTPS (Let's Encrypt) for Activepieces.
+# AP_DOMAIN and AP_TLS_EMAIL are injected from the .env file via docker-compose.prod.yml.
+# Caddy transparently upgrades WebSocket/SSE connections, which the chat app needs.
+
+{$AP_DOMAIN} {
+	tls {$AP_TLS_EMAIL}
+
+	# The app container listens on port 80 internally.
+	reverse_proxy app:80 {
+		# Long-running flow/chat responses must not be cut off.
+		flush_interval -1
+	}
+}
